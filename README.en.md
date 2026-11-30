@@ -8,9 +8,9 @@ depend on the radio and is tested on the PC:
 
 - **IMBE vocoder** (full rate 7200x4400: a frame every 20 ms, 88 bits of parameters + 56 bits of error correction =
   144 bits): decoder and encoder, fixed-point C
-- **Common air interface**: frame sync, NID (BCH), HDU / LDU1 / LDU2 / TDU / TDULC received and sent, Golay / Hamming /
-  Reed-Solomon codes (Reed-Solomon with errors and erasures: symbols not received are taken as erasures), link
-  control, encryption sync
+- **Common air interface**: frame sync, NID (BCH), HDU / LDU1 / LDU2 / TDU / TDULC receive and transmit, TSDU / TSBK
+  receive and CRC checking, FDMA band-plan and group-grant parsing, Golay / Hamming / Reed-Solomon codes
+  (Reed-Solomon with errors and erasures: symbols not received are taken as erasures), link control, encryption sync
 
 The radio's side (raw receive and transmit through the HR_C7000 modem, codeplug, user interface) is in OpenDMR.
 

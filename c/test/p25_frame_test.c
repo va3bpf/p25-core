@@ -7,7 +7,10 @@
 #include <string.h>
 
 #include "imbe.h"
+#include "p25_fec.h"
 #include "p25_frame.h"
+#include "p25_trunking.h"
+#include "p25_tsbk.h"
 
 static uint32_t rng = 11;
 static uint32_t rnd(void)
@@ -24,6 +27,177 @@ static uint32_t rnd(void)
 
 static uint8_t stream[STREAM];
 static uint8_t u_sent[PAIRS * 2 * 9][88];
+
+static const uint8_t tsbk_vectors[3][P25_TSBK_BYTES] = {
+    {0x16, 0x00, 0x00, 0x40, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x5F, 0xCB},
+    {0x34, 0x00, 0xE5, 0x05, 0xC0, 0x64, 0x01, 0xEE, 0x89, 0x90, 0x7F, 0xA6},
+    {0x3C, 0x00, 0x00, 0x31, 0x64, 0x04, 0x2E, 0xF0, 0x65, 0x70, 0x78, 0x47},
+};
+
+static void encode_tsbk_test_vector(const uint8_t bytes[P25_TSBK_BYTES], uint8_t channel[P25_TSBK_DIBITS])
+{
+    static const uint8_t states[4][4] = {
+        {0, 15, 12, 3}, {4, 11, 8, 7}, {13, 2, 1, 14}, {9, 6, 5, 10},
+    };
+    static const uint8_t pairs[16][2] = {
+        {0, 2}, {2, 2}, {1, 3}, {3, 3}, {3, 2}, {1, 2}, {2, 3}, {0, 3},
+        {3, 1}, {1, 1}, {2, 0}, {0, 0}, {0, 1}, {2, 1}, {1, 0}, {3, 0},
+    };
+    static const uint8_t interleave[P25_TSBK_DIBITS] = {
+        0, 1, 8, 9, 16, 17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57, 64, 65, 72, 73, 80, 81, 88, 89, 96, 97,
+        2, 3, 10, 11, 18, 19, 26, 27, 34, 35, 42, 43, 50, 51, 58, 59, 66, 67, 74, 75, 82, 83, 90, 91,
+        4, 5, 12, 13, 20, 21, 28, 29, 36, 37, 44, 45, 52, 53, 60, 61, 68, 69, 76, 77, 84, 85, 92, 93,
+        6, 7, 14, 15, 22, 23, 30, 31, 38, 39, 46, 47, 54, 55, 62, 63, 70, 71, 78, 79, 86, 87, 94, 95,
+    };
+    uint8_t coded[P25_TSBK_DIBITS];
+    int state = 0;
+    for (int i = 0; i < 49; i++) {
+        int input = i == 48 ? 0 : (bytes[i / 4] >> (6 - 2 * (i % 4))) & 3;
+        int pair = states[state][input];
+        coded[i * 2] = pairs[pair][0];
+        coded[i * 2 + 1] = pairs[pair][1];
+        state = input;
+    }
+    for (int i = 0; i < P25_TSBK_DIBITS; i++) {
+        channel[i] = coded[interleave[i]];
+    }
+}
+
+static void put_dibit_bits(uint8_t *dibits, int offset, int count, uint64_t value)
+{
+    for (int i = 0; i < count; i++) {
+        dibits[offset + i] = (uint8_t)((value >> (2 * (count - 1 - i))) & 3);
+    }
+}
+
+static int check_tsdu(void)
+{
+    /* Decoded TSBK bytes are literal on-air vectors from the Mt Anakie capture,
+       published in GopherTrunk's Apache-2.0 internal/radio/p25/phase1/tsbk_test.go. */
+    uint8_t plain[32 + P25_TSDU_TSBK_COUNT * P25_TSBK_DIBITS];
+    uint8_t air[360];
+    uint8_t channel[P25_TSBK_DIBITS];
+    for (int i = 0; i < P25_TSDU_TSBK_COUNT; i++) {
+        p25_tsbk decoded;
+        encode_tsbk_test_vector(tsbk_vectors[i], channel);
+        int metric = p25_tsbk_decode(channel, &decoded);
+        if (metric != 0 || !decoded.ok || memcmp(decoded.bytes, tsbk_vectors[i], P25_TSBK_BYTES) != 0) {
+            printf("TSBK vector %d: metric %d, CRC %d, bytes", i, metric, decoded.ok);
+            for (int j = 0; j < P25_TSBK_BYTES; j++) {
+                printf(" %02X", decoded.bytes[j]);
+            }
+            printf("\n");
+            return 1;
+        }
+        memcpy(plain + 32 + i * P25_TSBK_DIBITS, channel, P25_TSBK_DIBITS);
+    }
+    p25_tsbk decoded;
+    encode_tsbk_test_vector(tsbk_vectors[0], channel);
+    channel[17] ^= 3;
+    if (p25_tsbk_decode(channel, &decoded) <= 0 || !decoded.ok ||
+        memcmp(decoded.bytes, tsbk_vectors[0], P25_TSBK_BYTES) != 0) {
+        printf("TSBK Viterbi correction failed\n");
+        return 1;
+    }
+    uint8_t invalid[P25_TSBK_BYTES];
+    memcpy(invalid, tsbk_vectors[0], sizeof(invalid));
+    invalid[2] ^= 1;
+    encode_tsbk_test_vector(invalid, channel);
+    if (p25_tsbk_decode(channel, &decoded) != -1 || decoded.ok) {
+        printf("TSBK CRC error was not rejected\n");
+        return 1;
+    }
+    uint64_t nid = p25_bch63_encode((uint16_t)((NAC << 4) | P25_DUID_TSDU)) << 1;
+    put_dibit_bits(plain, 0, 32, nid);
+    memset(air, 0, sizeof(air));
+    put_dibit_bits(air, 0, 24, P25_SYNC);
+    int next = 0;
+    for (int pos = 24; pos < (int)sizeof(air); pos++) {
+        air[pos] = pos % 36 == 35 ? 2 : plain[next++];
+    }
+    if (next != (int)sizeof(plain)) {
+        printf("TSDU test frame: consumed %d of %lu data dibits\n", next, (unsigned long)sizeof(plain));
+        return 1;
+    }
+
+    p25_rx rx;
+    p25_rx_init(&rx, P25_NAC_ANY);
+    int got = -1;
+    for (int i = 0; i < (int)sizeof(air); i++) {
+        int duid = p25_rx_dibit(&rx, air[i]);
+        if (duid >= 0) {
+            got = duid;
+        }
+    }
+    if (got != P25_DUID_TSDU || rx.frame.ntsbk != P25_TSDU_TSBK_COUNT) {
+        printf("TSDU parser: DUID %X, TSBK count %d\n", got, rx.frame.ntsbk);
+        return 1;
+    }
+    for (int i = 0; i < P25_TSDU_TSBK_COUNT; i++) {
+        if (!rx.frame.tsbk[i].ok || memcmp(rx.frame.tsbk[i].bytes, tsbk_vectors[i], P25_TSBK_BYTES) != 0) {
+            printf("TSDU parser: block %d CRC %d\n", i, rx.frame.tsbk[i].ok);
+            return 1;
+        }
+    }
+    p25_band_plan plan;
+    p25_band_plan_reset(&plan);
+    uint64_t frequency_hz = 0;
+    if (!p25_band_plan_update(&plan, &rx.frame.tsbk[1]) ||
+        !p25_band_plan_frequency(&plan, 0x0E, 5, &frequency_hz) || frequency_hz != 162112500) {
+        printf("IDEN_UP_VU band-plan resolution failed: %llu Hz\n", (unsigned long long)frequency_hz);
+        return 1;
+    }
+    p25_tsbk iden;
+    memset(&iden, 0, sizeof(iden));
+    iden.ok = 1;
+    iden.opcode = 0x3D;
+    memcpy(iden.payload, (const uint8_t[]){0x33, 0x27, 0xF8, 0x64, 0x01, 0xEE, 0x89, 0x90}, 8);
+    if (!p25_band_plan_update(&plan, &iden) ||
+        !p25_band_plan_frequency(&plan, 3, 5, &frequency_hz) || frequency_hz != 162112500) {
+        printf("IDEN_UP band-plan resolution failed: %llu Hz\n", (unsigned long long)frequency_hz);
+        return 1;
+    }
+    p25_tsbk grant_block;
+    memset(&grant_block, 0, sizeof(grant_block));
+    grant_block.ok = 1;
+    grant_block.opcode = 0x00;
+    memcpy(grant_block.payload, (const uint8_t[]){0x80, 0x40, 0x05, 0x12, 0x34, 0xAB, 0xCD, 0xEF}, 8);
+    p25_group_grant grants[2];
+    if (p25_group_grants(&grant_block, grants) != 1 || grants[0].channel_id != 4 ||
+        grants[0].channel_number != 5 || grants[0].group_id != 0x1234 || grants[0].source_id != 0xABCDEF ||
+        grants[0].service_options != 0x80) {
+        printf("GRP_V_CH_GRANT parsing failed\n");
+        return 1;
+    }
+    if (!p25_group_grant_matches_target(&grants[0], 0x1234) ||
+        p25_group_grant_matches_target(&grants[0], 0x5678)) {
+        printf("P25 grant target filtering failed\n");
+        return 1;
+    }
+    p25_group_grant no_group = grants[0];
+    no_group.group_id = 0;
+    if (p25_group_grant_matches_target(&no_group, 0x1234)) {
+        printf("P25 empty grant target filtering failed\n");
+        return 1;
+    }
+    grant_block.opcode = 0x02;
+    memcpy(grant_block.payload, (const uint8_t[]){0x40, 0x05, 0x12, 0x34, 0x50, 0x06, 0x56, 0x78}, 8);
+    if (p25_group_grants(&grant_block, grants) != 2 || grants[0].channel_id != 4 ||
+        grants[0].channel_number != 5 || grants[0].group_id != 0x1234 || grants[1].channel_id != 5 ||
+        grants[1].channel_number != 6 || grants[1].group_id != 0x5678) {
+        printf("GRP_V_CH_GRANT_UPDT parsing failed\n");
+        return 1;
+    }
+    grant_block.opcode = 0x03;
+    memcpy(grant_block.payload, (const uint8_t[]){0xC0, 0, 0x40, 0x05, 0x50, 0x06, 0x12, 0x34}, 8);
+    if (p25_group_grants(&grant_block, grants) != 1 || grants[0].channel_id != 4 ||
+        grants[0].channel_number != 5 || grants[0].group_id != 0x1234 || grants[0].service_options != 0xC0) {
+        printf("GRP_V_CH_GRANT_UPDT_EXP parsing failed\n");
+        return 1;
+    }
+    printf("TSDU: all three TSBKs decoded and CRC-checked\n");
+    return 0;
+}
 
 static int build(void)
 {
@@ -123,6 +297,65 @@ static result run(int n, double ber)
 
 /* p25_tx_ldu_ready(): the LDU's first air dibits don't change with the voice frames from there on (sent as soon as
    their frames are encoded), and not much more than that is held back */
+/* TSBK bytes with LB set and the CRC made again (CRC-CCITT over the 10 bytes, inverted) */
+static void tsbk_last_block(const uint8_t in[P25_TSBK_BYTES], uint8_t out[P25_TSBK_BYTES])
+{
+    memcpy(out, in, P25_TSBK_BYTES);
+    out[0] |= 0x80;
+    uint16_t crc = 0;
+    for (int i = 0; i < 10; i++) {
+        crc ^= (uint16_t)out[i] << 8;
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        }
+    }
+    crc ^= 0xFFFF;
+    out[10] = (uint8_t)(crc >> 8);
+    out[11] = (uint8_t)crc;
+}
+
+/* A TSDU of one TSBK (LB set) and right after it a TDU: both received, the TDU's sync not taken in by the TSDU */
+static int check_tsdu_one_block(void)
+{
+    uint8_t block[P25_TSBK_BYTES];
+    uint8_t plain[32 + P25_TSBK_DIBITS];
+    uint8_t air[200 + 72];
+    tsbk_last_block(tsbk_vectors[1], block);
+    encode_tsbk_test_vector(block, plain + 32);
+    put_dibit_bits(plain, 0, 32, p25_bch63_encode((uint16_t)((NAC << 4) | P25_DUID_TSDU)) << 1);
+    put_dibit_bits(air, 0, 24, P25_SYNC);
+    int n = 24, next = 0;
+    while (next < (int)sizeof(plain)) {
+        air[n] = (n % 36 == 35) ? 2 : plain[next++];
+        n++;
+    }
+    if (n % 36 == 35) {
+        air[n++] = 2; /* the status dibit after the last data dibit */
+    }
+    n += p25_tx_tdu(air + n, NAC, 2);
+
+    p25_rx rx;
+    p25_rx_init(&rx, P25_NAC_ANY);
+    int got[4], ngot = 0, ntsbk = -1, ok = 0;
+    for (int i = 0; i < n; i++) {
+        int duid = p25_rx_dibit(&rx, air[i]);
+        if (duid >= 0 && ngot < 4) {
+            if (duid == P25_DUID_TSDU) {
+                ntsbk = rx.frame.ntsbk;
+                ok = rx.frame.tsbk[0].ok && rx.frame.tsbk[0].lb && !memcmp(rx.frame.tsbk[0].bytes, block, sizeof(block));
+            }
+            got[ngot++] = duid;
+        }
+    }
+    if (ngot != 2 || got[0] != P25_DUID_TSDU || got[1] != P25_DUID_TDU || ntsbk != 1 || !ok) {
+        printf("TSDU of one TSBK + TDU: %d units (first %X), %d TSBKs, block %s\n", ngot, ngot ? got[0] : -1, ntsbk,
+               ok ? "ok" : "BAD");
+        return 1;
+    }
+    printf("TSDU of one TSBK (LB) then a TDU: both received\n");
+    return 0;
+}
+
 static int check_ldu_ready(void)
 {
     static uint8_t a[9][18], b[9][18], la[864], lb[864];
@@ -215,7 +448,9 @@ static int check_hdu_gap(void)
 int main(void)
 {
     int n = build();
-    int fail = check_ldu_ready();
+    int fail = check_tsdu();
+    fail |= check_tsdu_one_block();
+    fail |= check_ldu_ready();
     fail |= check_hdu_gap();
     printf("a call of %d dibits: HDU, %d x (LDU1, LDU2), TDULC\n", n, PAIRS);
     const double bers[] = {0, 0.005, 0.01, 0.02, 0.05};

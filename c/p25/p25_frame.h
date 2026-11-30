@@ -6,12 +6,15 @@
  *          107, ..., counted from the sync)
  *   NID    NAC (12 bits) + DUID (4), BCH(63,16), then one bit set for LDU1 and LDU2 (DSD's table)
  *
- * Lengths with sync and status: HDU 396 dibits, LDU1 / LDU2 864 (180 ms), TDU 72, TDULC 216.
+ * Lengths with sync and status: HDU 396 dibits, LDU1 / LDU2 864 (180 ms), TDU 72, TDULC 216; a TSDU has 1 to 3
+ * TSBKs (360 with 3) and ends at the one with LB set.
  */
 #ifndef P25_FRAME_H
 #define P25_FRAME_H
 
 #include <stdint.h>
+
+#include "p25_tsbk.h"
 
 #define P25_SYNC 0x5575F5FF77FFull
 
@@ -63,6 +66,8 @@ typedef struct {
     uint8_t lsd[2];       /* LDU low speed data (as received, not corrected) */
     uint8_t status[24];   /* the status dibits */
     int nstatus;
+    p25_tsbk tsbk[P25_TSDU_TSBK_COUNT];
+    int ntsbk;
 } p25_frame;
 
 typedef struct {

@@ -5,8 +5,9 @@
 APCO P25 Phase 1 常规（直通 / 中继）语音的两部分，自己实现，C 代码不依赖电台，在电脑上就能测试：
 
 - **IMBE 声码器**（全速率 7200x4400：每 20 ms 一帧，88 bit 参数 + 56 bit 纠错 = 144 bit）：解码器和编码器，定点 C
-- **空中接口**：帧同步、NID（BCH）、HDU / LDU1 / LDU2 / TDU / TDULC 的收和发，Golay / Hamming / Reed-Solomon 纠错
-  （Reed-Solomon 支持“错误 + 删除”：收不到的符号当删除），链路控制、加密同步
+- **空中接口**：帧同步、NID（BCH）、HDU / LDU1 / LDU2 / TDU / TDULC 的收和发，TSDU / TSBK 接收及 CRC、
+  FDMA 频段计划和组呼授权解析，Golay / Hamming / Reed-Solomon 纠错（Reed-Solomon 支持“错误 + 删除”：收不到的符号
+  当删除），链路控制、加密同步
 
 电台那边的部分（HR_C7000 调制解调器的原始收发、码表、界面）在 OpenDMR 里。
 

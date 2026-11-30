@@ -32,7 +32,7 @@ else
     gcc $CFLAGS -static -Ic/imbe -o bin/imbe_test.exe c/test/imbe_test.c $IMBE -lm
 fi
 echo "built bin/imbe_test.exe"
-P25="c/p25/p25_fec.c c/p25/p25_frame.c"
+P25="c/p25/p25_fec.c c/p25/p25_tsbk.c c/p25/p25_trunking.c c/p25/p25_frame.c"
 gcc $CFLAGS -static -Ic/imbe -Ic/p25 -o bin/p25_fec_test.exe c/test/p25_fec_test.c $P25 $IMBE -lm
 gcc $CFLAGS -static -Ic/imbe -Ic/p25 -o bin/p25_frame_test.exe c/test/p25_frame_test.c $P25 $IMBE -lm
 gcc $CFLAGS -static -Ic/imbe -Ic/p25 -o bin/p25_cli.exe c/test/p25_cli.c $P25 $IMBE -lm

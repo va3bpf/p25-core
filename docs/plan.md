@@ -7,7 +7,7 @@
 | 步骤 | 内容 | 怎么验证 |
 |---|---|---|
 | 1 | IMBE 解码器，定点 C（`c/imbe/`）：c0 ~ c7 的纠错和解扰、参数解量化、MBE 合成 | 和 mbelib 逐帧比较参数（基音、清浊音、谐波幅度） |
-| 2 | 空中接口的接收（`c/p25/`）：帧同步、状态符号、NID、LDU1 / LDU2 拆帧、链路控制、加密同步、HDU、TDU / TDULC | 自己的发送端编出的帧加随机错误再解；公开的 P25 录音 |
+| 2 | 空中接口的接收（`c/p25/`）：帧同步、状态符号、NID、LDU1 / LDU2 拆帧、链路控制、加密同步、HDU、TSDU / TSBK、TDU / TDULC | 自己的发送端编出的帧加随机错误再解；公开的 P25 录音 |
 | 3 | 电脑上的整条链：录音 → 符号 → 帧 → 语音 | 和 DSD-FME 等独立的解码器比较（只在电脑上用，不进仓库） |
 | 4 | OpenDMR：HR_C7000 原始模式收 P25 符号，接上 1、2，放音 | MMDVM 热点（Pi-Star，P25 模式）低功率发的真实信号；附近的业余 P25 中继 |
 | 5 | IMBE 编码器、发射 | 热点或 RTL-SDR + 独立解码器收 DM-32 发的信号 |
@@ -59,6 +59,16 @@
   HDU / LC / ES 的 Reed-Solomon 全部通过（明语，组呼 TG 1，源 ID 1），261 个 IMBE 帧没有一个错，声音正常
 - 集群控制信道（P25_C4FM-CC_BEE0014C_IF.wav）：54 秒 725 个 TSDU，NID 全部解出（NAC 140）
 - 所以 BCH 的方向、RS 的符号顺序、LDU / HDU 的字段位置和交织表都对
+
+## Phase 1 集群控制信道（只接收）
+
+`c/p25/p25_tsbk.c`：TSDU 里的 TSBK（1/2 速率网格码的 Viterbi 译码、去交织、CRC-CCITT）；TSDU 有 1 ～ 3 个 TSBK，
+接收到 LB 置位的那一块就结束，不会吞掉下一个数据单元的同步。`c/p25/p25_trunking.c`：IDEN_UP / IDEN_UP_VU 频段
+计划（信道号 → 频率）和三种组呼授权（GRP_V_CH_GRANT、_UPDT、_UPDT_EXP）。只解析标准消息（MFID 0）。
+
+集群控制信道录音（P25_C4FM-CC_BEE0014C_IF.wav）：725 个 TSDU 都是 3 块，2175 个 TSBK 全部通过 CRC，LB 都在第 3 块；
+解出 8 条频段计划（如 851.00625 MHz 起、6.25 kHz 步进）；这段录音里没有标准的组呼授权（0x00 号都是 MFID 0x90 的
+厂家消息）。主机测试另有 1 块的 TSDU 后接 TDU。
 
 **和参照解码器比**（Pavel Yazev 的 imbe_vocoder，GPL，只在电脑上当对照，`c/build.sh ref`）：
 
