@@ -6,10 +6,7 @@
 #define IMBE_RAM_DATA
 #endif
 
-extern const short ImbeACosQ12[1025];      /* cos(2 pi i / 4096) x 4096, a quarter of the circle (cos_q12()) */
 extern const short ImbeACos2048Q15[513];   /* cos(2 pi i / 2048) x 32768 (32767 at most), a quarter (cos2048_q15()) */
-extern const unsigned short ImbeAExp2Q15[257]; /* 2^(i / 256) x 32768 */
-extern const short ImbeALog2Q12[257];      /* log2(1 + i / 256) x 4096 */
 extern const short ImbeAHammingQ15[256];   /* the analysis window */
 extern const short ImbeAWi2Q15[301];       /* the pitch window w_I^2, / its peak */
 extern const short ImbeALpfQ15[21];        /* the 1 kHz low-pass of the pitch */

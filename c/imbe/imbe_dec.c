@@ -2,8 +2,8 @@
  * IMBE decoder: 18 bytes -> 160 samples. The synthesis is dmr-vocoder's (c/ambe/ambe_dec.c, our own): full-strength
  * spectral enhancement, voiced harmonics as sinusoids (phase-continuous below the 8th harmonic, a fixed phase offset
  * each), unvoiced bands as shaped noise, a 4th-order high-pass; the unvoiced gain and the high-pass retuned for IMBE
- * against imbe_vocoder (below). Frame repeat and muting as mbelib: a frame with
- * an invalid pitch or more than 5 corrected bits repeats the last one, the fourth repeat in a row mutes.
+ * against imbe_vocoder (below). Frame repeat, muting and adaptive smoothing as TIA-102.BABA: a running
+ * error rate, a repeat on an invalid pitch or many errors, a mute on a high rate or the fourth repeat in a row.
  *
  * Integer: phases in uint32 (2^32 = 2 pi), the cosine from a Q12 table, the output in Q4 until the high-pass (Q8);
  * the amplitudes Ml in Q6, the enhancement and the noise gains in log2 (Q12).
@@ -23,8 +23,16 @@
 #ifndef IMBE_UV_LOG2_Q12
 #define IMBE_UV_LOG2_Q12 3136
 #endif
-#define REPEAT_ERRORS 5      /* more corrected bits than this: repeat the last frame (mbelib) */
-#define MUTE_REPEATS 3       /* more repeats in a row than this: mute */
+#define MUTE_REPEATS 3 /* more repeats in a row than this: mute */
+/* TIA-102.BABA's error handling constants; eR in Q24, amplitudes in the standard's units (our Ml, Q6, / 64) */
+#define ER_Q24(x) ((int32_t)((x) * 16777216.0 + 0.5))
+#define ER_MUTE ER_Q24(0.0875)
+#define ER_SMOOTH ER_Q24(0.005)
+#define ER_VM ER_Q24(0.0125)
+#define SE_INIT 75000
+#define SE_FLOOR 10000
+#define TM_CLEAN 20480
+#define TM_MAX (1 << 24) /* TM only grows while errors last (6000 - 300 eT > 0): keep it in 32 bits */
 
 /* the high-pass: 4th-order Butterworth as two RBJ sections (Q 0.5412, 1.3066): b0 b1 b2 a1 a2, Q14 */
 /* 250 Hz (dmr-vocoder's 120 left IMBE's output 4 dB heavier below 250 Hz than the reference decoder's; py/speech_test.py
@@ -86,19 +94,37 @@ static int32_t amp_q4(int32_t ml)
     return a > AMAX ? AMAX : a;
 }
 
+/* log2_q12 and exp2_q12 out of line for the calls made once a frame (the per-harmonic ones stay inline): the code runs
+   from the RAM overlay */
+__attribute__((noinline)) static int32_t log2_frame(uint32_t x)
+{
+    return log2_q12(x);
+}
+
+__attribute__((noinline)) static uint32_t exp2_frame(int32_t v, int frac)
+{
+    return exp2_q12(v, frac);
+}
+
 /* ---- spectral amplitude enhancement (mbe_spectralAmpEnhance, full strength), integer ----
    W_l^4 = M_l^2 0.96 pi (1 + rho^2 - 2 rho cos(w0 l)) / (w0 Rm0 (1 - rho^2)), rho = Rm1 / Rm0: mbelib's formula
-   divided through by Rm0^3, evaluated in log2 (Q12) */
+   divided through by Rm0^3, evaluated in log2 (Q12). Returns BABA's RM0 of the amplitudes before the enhancement: the
+   sum of Ml^2 in the standard's units (Ml / 64, rounded), saturated to 31 bits */
 
-static void spectral_amp_enhance(imbe_parms *cur)
+static int32_t spectral_amp_enhance(imbe_parms *cur)
 {
     int L = cur->L;
     int32_t mx = 0;
+    uint32_t rm0 = 0;
     for (int l = 1; l <= L; l++) {
         mx = cur->Ml[l] > mx ? cur->Ml[l] : mx;
+        uint32_t e = ((uint32_t)cur->Ml[l] + 32) >> 6;
+        e = e > 46340 ? 46340 : e; /* e^2 < 2^31 */
+        rm0 += e * e;
+        rm0 = rm0 > 0x7FFFFFFFu ? 0x7FFFFFFFu : rm0;
     }
     if (mx == 0) {
-        return;
+        return (int32_t)rm0;
     }
     int sh = (31 - __builtin_clz((uint32_t)mx)) - 11; /* m_l = Ml >> sh < 2^12: the sums fit 32 bits */
     int32_t m[58];
@@ -111,15 +137,15 @@ static void spectral_amp_enhance(imbe_parms *cur)
         Rm1 += (m2 >> 12) * cos_q12(cur->w0q * (uint32_t)l);
     }
     if (Rm0 == 0) {
-        return;
+        return (int32_t)rm0;
     }
     int32_t rho = (int32_t)(((int64_t)Rm1 << 15) / (int64_t)Rm0); /* Q15 */
     int32_t rho2 = (rho * rho) >> 15, one_m = 32768 - rho2;
     if (one_m <= 0) {
-        return;
+        return (int32_t)rm0;
     }
     /* log2 of the factors common to every l: 0.96 pi / w0 = 0.48 x 2^32 / w0q; / Rm0; / (1 - rho^2) */
-    int32_t common = 126735 - log2_q12(cur->w0q) - log2_q12(Rm0) - (log2_q12((uint32_t)one_m) - (15 << 12));
+    int32_t common = 126735 - log2_frame(cur->w0q) - log2_frame(Rm0) - (log2_frame((uint32_t)one_m) - (15 << 12));
     uint32_t s = 0;
     int32_t f[58];
     for (int l = 1; l <= L; l++) {
@@ -138,21 +164,18 @@ static void spectral_amp_enhance(imbe_parms *cur)
         s += (uint32_t)(nm * nm);
     }
     /* energy kept: g = sqrt(Rm0 / s) */
-    int32_t g = s ? (int32_t)exp2_q12((log2_q12(Rm0) - log2_q12(s)) / 2, 14) : (1 << 14);
+    int32_t g = s ? (int32_t)exp2_frame((log2_frame(Rm0) - log2_frame(s)) / 2, 14) : (1 << 14);
     for (int l = 1; l <= L; l++) {
         int32_t k = (f[l] * g) >> 14;
         cur->Ml[l] = mulq14(cur->Ml[l], k > 32767 ? 32767 : k);
     }
+    return (int32_t)rm0;
 }
 
-/* ---- voiced synthesis, into out (Q4) ---- */
+/* ---- voiced synthesis, into out (Q4); num_uv: cur's unvoiced harmonics ---- */
 
-static void synth_voiced(imbe_decoder *d, imbe_parms *cur, imbe_parms *prev, int32_t *out)
+static void synth_voiced(imbe_decoder *d, imbe_parms *cur, imbe_parms *prev, int num_uv, int32_t *out)
 {
-    int num_uv = 0;
-    for (int l = 1; l <= cur->L; l++) {
-        num_uv += cur->Vl[l] == 0;
-    }
     uint32_t cw0 = cur->w0q, pw0 = prev->w0q;
     int maxl;
     if (cur->L > prev->L) {
@@ -347,7 +370,46 @@ void imbe_dec_init(imbe_decoder *d)
 {
     memset(d, 0, sizeof(*d));
     d->rng = 0x12345678;
+    d->energy = SE_INIT;
+    d->amp_thr = TM_CLEAN;
     reset_voice(d);
+}
+
+/* adaptive smoothing (BABA eq. 111 .. 116) on the enhanced amplitudes: SE and TM tracked every frame; with errors,
+   strong harmonics turn voiced; the amplitude sum is held to TM. Returns the number of unvoiced harmonics. Not inlined:
+   it runs once a frame, and inlined it grows OpenDMR's P25 RAM overlay (src/ckcpu.ld .p25_overlay) */
+__attribute__((noinline)) static int adaptive_smooth(imbe_decoder *d, imbe_parms *cur, const imbe_errors *err,
+                                                     int32_t rm0)
+{
+    int eT = err->etotal;
+    int32_t se = d->energy - d->energy / 20 + rm0 / 20; /* SE = 0.95 SE + 0.05 RM0 */
+    d->energy = se < SE_FLOOR ? SE_FLOOR : se;
+    int32_t tm = d->err_rate <= ER_SMOOTH && eT <= 6 ? TM_CLEAN : 6000 - 300 * eT + d->amp_thr;
+    d->amp_thr = tm > TM_MAX ? TM_MAX : tm;
+    /* voicing: only with errors; VM = 45.255 SE^0.375 / exp(277.26 eR) or 1.414 SE^0.375: in log2, 5.5 - 400 eR or
+       0.5, + 0.375 log2 SE. The amplitude cap below runs on every frame */
+    uint32_t vm = UINT32_MAX, am = 0;
+    int num_uv = 0;
+    if (!(d->err_rate <= ER_SMOOTH && eT <= 4)) {
+        int32_t lv = (3 * log2_frame((uint32_t)d->energy)) >> 3;
+        lv += d->err_rate <= ER_VM && err->e4 == 0 ? (22528 - ((d->err_rate * 400) >> 12)) : 2048;
+        vm = exp2_frame(lv, 6);
+    }
+    for (int l = 1; l <= cur->L; l++) {
+        cur->Vl[l] |= (uint32_t)cur->Ml[l] > vm;
+        num_uv += cur->Vl[l] == 0;
+        am += (uint32_t)cur->Ml[l];
+    }
+    uint32_t tm6 = (uint32_t)d->amp_thr << 6;
+    if (am > tm6) {
+        /* am >> sh < 2^17: (tm6 >> sh) << 14 fits; TM never drops below TM_CLEAN, so am > 2^20 and sh > 0 */
+        int sh = 31 - __builtin_clz(am) - 16;
+        int32_t k = (int32_t)(((tm6 >> sh) << 14) / (((am - 1) >> sh) + 1)); /* TM / AM rounded down, Q14 */
+        for (int l = 1; l <= cur->L; l++) {
+            cur->Ml[l] = mulq14(cur->Ml[l], k);
+        }
+    }
+    return num_uv;
 }
 
 int imbe_dec_parms_frame(imbe_decoder *d, const uint8_t u88[88], const imbe_errors *err, int16_t pcm[IMBE_N])
@@ -357,21 +419,27 @@ int imbe_dec_parms_frame(imbe_decoder *d, const uint8_t u88[88], const imbe_erro
     memset(out, 0, sizeof(out));
     imbe_parms *cur = &d->cur, *prev = &d->prev;
     int bad = imbe_decode_parms(u88, cur, prev);
-    if (bad || err->etotal > REPEAT_ERRORS) {
+    imbe_errors e = *err; /* at most 4 Golay x 3 + 3 Hamming: limit what a caller passes, for the 32-bit maths */
+    e.etotal = (unsigned)e.etotal > 15 ? 15 : e.etotal;
+    d->err_rate = d->err_rate - d->err_rate / 20 + e.etotal * ER_Q24(0.000365); /* eR = 0.95 eR + 0.000365 eT */
+    /* repeat: e0 >= 2 and eT >= 10 + 40 eR (eT <= 15, eR < 0.11: 32 bits) */
+    if (bad || (e.e0 >= 2 && (e.etotal << 24) >= (10 << 24) + 40 * d->err_rate)) {
         *cur = *prev;
         cur->repeat++;
     } else {
         cur->repeat = 0;
     }
-    if (cur->repeat <= MUTE_REPEATS) {
+    if (cur->repeat <= MUTE_REPEATS && d->err_rate <= ER_MUTE) {
         *prev = *cur;
-        spectral_amp_enhance(cur);
-        synth_voiced(d, cur, &d->prev_enh, out);
+        int32_t rm0 = spectral_amp_enhance(cur);
+        int num_uv = adaptive_smooth(d, cur, &e, rm0);
+        synth_voiced(d, cur, &d->prev_enh, num_uv, out);
         synth_noise(d, cur, out);
         d->prev_enh = *cur;
         kind = cur->repeat ? 'R' : 'V';
     } else {
         reset_voice(d);
+        d->prev.repeat = MUTE_REPEATS; /* muted until a good frame, not repeats of the reset frame */
         kind = 'M';
     }
     for (int n = 0; n < N; n++) {

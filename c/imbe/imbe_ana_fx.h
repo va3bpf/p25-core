@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "imbe_ana_tables.h"
+#include "imbe_tables.h" /* ImbeCosQ12, ImbeLog2Q12, ImbeExp2Q15: the decoder's, shared */
 
 /* Hot functions of the encoder: the firmware puts them into RAM (-DIMBE_RAM=...) */
 #ifndef IMBE_RAM
@@ -20,7 +21,7 @@ extern int32_t imbea_scratch[IMBEA_SCRATCH_WORDS];
 static inline int32_t cos_q12(uint32_t ph)
 {
     uint32_t i = ph >> 20, q = i >> 10, j = i & 1023;
-    int32_t v = ImbeACosQ12[(q & 1) ? 1024 - j : j];
+    int32_t v = ImbeCosQ12[(q & 1) ? 1024 - j : j];
     return ((q + 1) & 2) ? -v : v;
 }
 
@@ -93,7 +94,7 @@ static inline int32_t log2_q12(uint32_t x)
     int e = 31 - __builtin_clz(x);
     uint32_t m = x << (31 - e); /* 1.31 */
     uint32_t i = (m >> 23) & 0xFF, f = (m >> 15) & 0xFF;
-    int32_t a = ImbeALog2Q12[i], b = ImbeALog2Q12[i + 1];
+    int32_t a = ImbeLog2Q12[i], b = ImbeLog2Q12[i + 1];
     return (e << 12) + a + (((b - a) * (int32_t)f) >> 8);
 }
 
@@ -102,7 +103,7 @@ static inline uint32_t exp2_q12(int32_t v, int frac)
 {
     int32_t i = v >> 12; /* floor */
     uint32_t f = (uint32_t)v & 0xFFF;
-    uint32_t a = ImbeAExp2Q15[f >> 4], b = ImbeAExp2Q15[(f >> 4) + 1];
+    uint32_t a = ImbeExp2Q15[f >> 4], b = ImbeExp2Q15[(f >> 4) + 1];
     uint32_t m = a + (((b - a) * (f & 15)) >> 4); /* 2^(f / 4096), Q15 */
     int sh = i + frac - 15;
     if (sh >= 16) {

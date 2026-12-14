@@ -39,11 +39,7 @@ int main(int argc, char **argv)
         }
         prev = cur;
         int b0 = (u[0] << 7) | (u[1] << 6) | (u[2] << 5) | (u[3] << 4) | (u[4] << 3) | (u[5] << 2) | (u[85] << 1) | u[86];
-        uint8_t Vl[58];
-        for (int l = 0; l < 58; l++) {
-            Vl[l] = (uint8_t)cur.Vl[l];
-        }
-        imbe_quantize(&q, b0, Vl, cur.log2Ml, v);
+        imbe_quantize(&q, b0, cur.Vl, cur.log2Ml, v);
         int d = 0;
         for (int i = 0; i < 87; i++) { /* u7's last bit is not a parameter */
             if (u[i] != v[i]) {

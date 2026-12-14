@@ -176,7 +176,7 @@ void imbe_decode_frame(const uint8_t in18[18], uint8_t u88[88], imbe_errors *err
         c[i] = get_bits(in18, pos, CW_LEN[i]);
         pos += CW_LEN[i];
     }
-    err->e0 = err->etotal = err->bad = 0;
+    err->e0 = err->e4 = err->etotal = err->bad = 0;
     u[0] = imbe_golay23_decode(c[0], &e);
     err->e0 = e;
     err->etotal = e;
@@ -185,6 +185,9 @@ void imbe_decode_frame(const uint8_t in18[18], uint8_t u88[88], imbe_errors *err
         uint32_t w = c[i] ^ mask[i];
         u[i] = i <= 3 ? imbe_golay23_decode(w, &e) : imbe_hamming15_decode(w, &e);
         err->etotal += e;
+        if (i == 4) {
+            err->e4 = e;
+        }
     }
     u[7] = c[7];
     pos = 0;
