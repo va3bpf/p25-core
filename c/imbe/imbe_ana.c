@@ -771,6 +771,7 @@ int imbe_enc_frame(imbe_encoder *e, const int16_t in[IMBE_N], uint8_t u88[88])
         b0 = noise_amplitudes(sr, si, ex, voiced, log2a);
     }
     imbe_quantize(&e->q, b0, voiced, log2a, u88);
+    u88[87] = (uint8_t)(k & 1); /* sync bit, u7's LSB: alternates 0, 1 frame by frame (BAAA-A section 4) */
     return 1;
 }
 
