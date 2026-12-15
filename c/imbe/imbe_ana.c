@@ -176,8 +176,8 @@ static int spectrum(const imbe_encoder *e, long k, int16_t *sr, int16_t *si)
     int g = 13 - bits((uint32_t)mx); /* the frame to 13 bits (the FFT halves it 9 - FSH times) */
     memset(re, 0, sizeof(int32_t) * NFFT);
     for (int i = 0; i < NW / 2; i++) {
-        re[i] = g >= 0 ? v[2 * i] << g : v[2 * i] >> -g;
-        im[i] = g >= 0 ? v[2 * i + 1] << g : v[2 * i + 1] >> -g;
+        re[i] = g >= 0 ? (int32_t)((uint32_t)v[2 * i] << g) : v[2 * i] >> -g;
+        im[i] = g >= 0 ? (int32_t)((uint32_t)v[2 * i + 1] << g) : v[2 * i + 1] >> -g;
     }
     PROF(8, fft_half(re, im));
     mx = 0;
@@ -197,8 +197,8 @@ static int spectrum(const imbe_encoder *e, long k, int16_t *sr, int16_t *si)
     }
     int h = bits((uint32_t)mx) - 12; /* to 12 bits */
     for (int i = 0; i < NBINS; i++) {
-        sr[i] = (int16_t)(h >= 0 ? xr[i] >> h : xr[i] << -h);
-        si[i] = (int16_t)(h >= 0 ? xi[i] >> h : xi[i] << -h);
+        sr[i] = (int16_t)(h >= 0 ? xr[i] >> h : (int32_t)((uint32_t)xr[i] << -h));
+        si[i] = (int16_t)(h >= 0 ? xi[i] >> h : (int32_t)((uint32_t)xi[i] << -h));
         spec_e[i + 1] = spec_e[i] + (uint32_t)(sr[i] * sr[i] + si[i] * si[i]);
     }
     return h - g + 9 - FSH;
@@ -247,7 +247,8 @@ static uint32_t projection(int32_t nr, int32_t ni, uint32_t ww)
         return 0;
     }
     int sn = bits((uint32_t)ax) - 15; /* nr, ni to 15 bits */
-    int32_t a = sn >= 0 ? nr >> sn : nr << -sn, b = sn >= 0 ? ni >> sn : ni << -sn;
+    int32_t a = sn >= 0 ? nr >> sn : (int32_t)((uint32_t)nr << -sn);
+    int32_t b = sn >= 0 ? ni >> sn : (int32_t)((uint32_t)ni << -sn);
     uint32_t num = (uint32_t)(a * a) + (uint32_t)(b * b);
     int t = bits(ww) - 16;
     t = t < 0 ? 0 : t;
@@ -343,7 +344,7 @@ static IMBE_RAM void compute_E(const imbe_encoder *e, long k, int32_t *E)
     int g = 11 - bits((uint32_t)mx); /* to 11 bits */
     int32_t n0 = 0, raw = 0;
     for (int i = 0; i < NI && mx; i++) {
-        int32_t s = g >= 0 ? ss[i] << g : ss[i] >> -g, x = g >= 0 ? xs[i] << g : xs[i] >> -g;
+        int32_t s = g >= 0 ? ss[i] * (1 << g) : ss[i] >> -g, x = g >= 0 ? xs[i] * (1 << g) : xs[i] >> -g;
         y[i] = (int16_t)((s * ImbeAWi2Q15[i]) >> 15);
         n0 += s * y[i];
         raw += x * ((x * ImbeAWi2Q15[i]) >> 15);
@@ -397,7 +398,7 @@ static IMBE_RAM void compute_E(const imbe_encoder *e, long k, int32_t *E)
         }
         tot = r[0] + 2 * tot;
         /* E = (1 - P max(w^2) tot / n0) / (1 - P sum(w^4)) */
-        int32_t rho = (mulq14s(tot, ImbeAPmQ14[i]) / d) << 4; /* (P max(w^2) tot / n0) in Q16 */
+        int32_t rho = (mulq14s(tot, ImbeAPmQ14[i]) / d) * 16; /* (P max(w^2) tot / n0) in Q16 */
         rho = rho > (1 << 18) ? (1 << 18) : rho < -(1 << 18) ? -(1 << 18) : rho;
         E[i] = (((65536 - rho) >> 2) * ImbeAInvDQ12[i]) >> 10;
     }
@@ -548,7 +549,7 @@ static float refine(const int16_t *sr, const int16_t *si, float p, int32_t *err)
     int32_t el = fit_error(sr, si, q - step), er = fit_error(sr, si, q + step);
     int32_t den = el - 2 * e + er;
     if (den > 0) {
-        int32_t t = ((el - er) << 7) / den; /* 0.5 (el - er) / den, Q8 */
+        int32_t t = (el - er) * 128 / den; /* 0.5 (el - er) / den, Q8 */
         t = t > 256 ? 256 : t < -256 ? -256 : t;
         q += step * t * (1.0f / 256);
     }
@@ -634,12 +635,12 @@ static int32_t log2_amp(const fit_t *f, int l, int ex, int voiced)
         if (f->proj[l] == 0 || f->ww[l] == 0) {
             return LOG2_FLOOR;
         }
-        v = (log2_q12(f->proj[l]) - log2_q12(f->ww[l])) / 2 + (ex << 12) + LOG2_AMP_V;
+        v = (log2_q12(f->proj[l]) - log2_q12(f->ww[l])) / 2 + ex * 4096 + LOG2_AMP_V;
     } else {
         if (f->en[l] == 0) {
             return LOG2_FLOOR;
         }
-        v = log2_q12(f->en[l]) / 2 + (ex << 12) + LOG2_AMP_U;
+        v = log2_q12(f->en[l]) / 2 + ex * 4096 + LOG2_AMP_U;
     }
     return v > LOG2_FLOOR ? v : LOG2_FLOOR;
 }
@@ -721,7 +722,7 @@ void imbe_enc_init(imbe_encoder *e)
 
 static int16_t dc_block(imbe_encoder *e, int16_t x)
 {
-    e->dc_y = ((int64_t)(x - e->dc_x) << 15) + ((e->dc_y * DC_POLE) >> 15);
+    e->dc_y = (int64_t)(x - e->dc_x) * 32768 + ((e->dc_y * DC_POLE) >> 15);
     e->dc_x = x;
     int64_t y = e->dc_y >> 15;
     return (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);

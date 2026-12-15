@@ -113,7 +113,7 @@ static void spectral_amp_enhance(imbe_parms *cur)
     if (Rm0 == 0) {
         return;
     }
-    int32_t rho = (int32_t)(((int64_t)Rm1 << 15) / (int64_t)Rm0); /* Q15 */
+    int32_t rho = (int32_t)((int64_t)Rm1 * 32768 / (int64_t)Rm0); /* Q15 */
     int32_t rho2 = (rho * rho) >> 15, one_m = 32768 - rho2;
     if (one_m <= 0) {
         return;
@@ -172,7 +172,7 @@ static void synth_voiced(imbe_decoder *d, imbe_parms *cur, imbe_parms *prev, int
         cur->PSIl[l] = prev->PSIl[l] + (pw0 + cw0) * (uint32_t)(l * N / 2);
         cur->PHIl[l] = cur->PSIl[l];
         if (l > cur->L / 4) { /* + num_uv x a random phase / L */
-            cur->PHIl[l] += (uint32_t)((((int32_t)rnd(d) >> 6) * num_uv / cur->L) << 6);
+            cur->PHIl[l] += (uint32_t)(((int32_t)rnd(d) >> 6) * num_uv / cur->L) << 6;
         }
         cur->PHIl[l] += (uint32_t)ImbePhaseDispQ32[l];
     }
@@ -186,7 +186,7 @@ static void synth_voiced(imbe_decoder *d, imbe_parms *cur, imbe_parms *prev, int
             int32_t dphi = (int32_t)(cur->PHIl[l] - prev->PHIl[l] - (pw0 + cw0) * (uint32_t)(l * N / 2));
             int32_t c = (int32_t)(cw0 - pw0) * l / (2 * N); /* the phase's second difference / 2 */
             uint32_t th = prev->PHIl[l], inc = pw0 * (uint32_t)l + (uint32_t)(dphi / N) + (uint32_t)c;
-            int32_t amp = ap << 8, damp = ((ac - ap) << 8) / N;
+            int32_t amp = ap << 8, damp = (ac - ap) * 256 / N;
             for (int n = 0; n < N; n++) {
                 out[n] += ((amp >> 8) * cos_q12(th)) >> 12;
                 th += inc;
@@ -375,7 +375,7 @@ int imbe_dec_parms_frame(imbe_decoder *d, const uint8_t u88[88], const imbe_erro
         kind = 'M';
     }
     for (int n = 0; n < N; n++) {
-        out[n] <<= 4; /* Q4 -> Q8 */
+        out[n] = (int32_t)((uint32_t)out[n] << 4); /* Q4 -> Q8 */
     }
     highpass(d, out);
     for (int n = 0; n < N; n++) {
