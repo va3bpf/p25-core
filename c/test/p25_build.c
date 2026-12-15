@@ -40,8 +40,8 @@ static void put(const char *name, const uint8_t *dibits, int n)
     units++;
 }
 
-/* the padding of the last LDU: the input's last frame again (pad the speech with silence before encoding, and that is
-   a silence frame) */
+/* the padding of the last LDU: the input's last frame again, its sync bit alternating on (pad the speech with silence
+   before encoding, and that is a silence frame) */
 
 int main(int argc, char **argv)
 {
@@ -63,9 +63,8 @@ int main(int argc, char **argv)
     /* the frames */
     uint8_t (*frames)[18] = NULL;
     int nframes = 0, cap = 0;
-    uint8_t packed[11];
+    uint8_t packed[11], u[88] = {0};
     while (fread(packed, 1, sizeof(packed), in) == sizeof(packed)) {
-        uint8_t u[88];
         for (int i = 0; i < 88; i++) {
             u[i] = (uint8_t)((packed[i >> 3] >> (7 - (i & 7))) & 1);
         }
@@ -83,12 +82,10 @@ int main(int argc, char **argv)
     }
     frames = realloc(frames, (size_t)total * 18);
     for (int f = nframes; f < total; f++) {
-        if (nframes) {
-            memcpy(frames[f], frames[nframes - 1], 18);
-        } else {
-            uint8_t u[88] = {0};
-            imbe_encode_frame(u, frames[f]);
+        if (f > 0) {
+            u[87] ^= 1; /* the sync bit: it alternates frame by frame */
         }
+        imbe_encode_frame(u, frames[f]);
     }
 
     p25_lc lc;
