@@ -1,0 +1,87 @@
+/*
+ * P25 Phase 1 control-channel fields (TIA-102.AABF).
+ */
+#include <string.h>
+
+#include "p25_trunking.h"
+
+void p25_band_plan_reset(p25_band_plan *plan)
+{
+    memset(plan, 0, sizeof(*plan));
+}
+
+int p25_band_plan_update(p25_band_plan *plan, const p25_tsbk *block)
+{
+    if (!block->ok || block->p || block->mfid != 0 ||
+        ((block->opcode != 0x3D) && (block->opcode != 0x34))) {
+        return 0;
+    }
+
+    const uint8_t *p = block->payload;
+    uint8_t id = p[0] >> 4;
+    uint16_t step = (uint16_t)(((p[2] & 0x03) << 8) | p[3]);
+    uint32_t base_5hz = ((uint32_t)p[4] << 24) | ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 8) | p[7];
+    p25_band_plan_entry *entry = &plan->channel[id];
+    entry->base_hz = (uint64_t)base_5hz * 5;
+    entry->spacing_hz = (uint32_t)step * 125;
+    entry->valid = (entry->base_hz != 0) && (entry->spacing_hz != 0);
+    return entry->valid;
+}
+
+int p25_band_plan_frequency(const p25_band_plan *plan, uint8_t channel_id, uint16_t channel_number,
+                            uint64_t *frequency_hz)
+{
+    if ((channel_id >= 16) || (channel_number > 0x0FFF) || !plan->channel[channel_id].valid) {
+        return 0;
+    }
+    const p25_band_plan_entry *entry = &plan->channel[channel_id];
+    uint64_t offset = (uint64_t)entry->spacing_hz * channel_number;
+    if (entry->base_hz > UINT64_MAX - offset) {
+        return 0;
+    }
+    *frequency_hz = entry->base_hz + offset;
+    return 1;
+}
+
+static void parse_channel(uint16_t field, p25_group_grant *grant)
+{
+    grant->channel_id = (uint8_t)(field >> 12);
+    grant->channel_number = field & 0x0FFF;
+}
+
+int p25_group_grants(const p25_tsbk *block, p25_group_grant grants[2])
+{
+    memset(grants, 0, 2 * sizeof(*grants));
+    if (!block->ok || block->p || block->mfid != 0) {
+        return 0;
+    }
+
+    const uint8_t *p = block->payload;
+    switch (block->opcode) {
+    case 0x00: { /* GRP_V_CH_GRANT */
+        parse_channel((uint16_t)(((uint16_t)p[1] << 8) | p[2]), &grants[0]);
+        grants[0].service_options = p[0];
+        grants[0].group_id = (uint16_t)(((uint16_t)p[3] << 8) | p[4]);
+        grants[0].source_id = ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 8) | p[7];
+        return 1;
+    }
+    case 0x02: /* GRP_V_CH_GRANT_UPDT */
+        parse_channel((uint16_t)(((uint16_t)p[0] << 8) | p[1]), &grants[0]);
+        grants[0].group_id = (uint16_t)(((uint16_t)p[2] << 8) | p[3]);
+        parse_channel((uint16_t)(((uint16_t)p[4] << 8) | p[5]), &grants[1]);
+        grants[1].group_id = (uint16_t)(((uint16_t)p[6] << 8) | p[7]);
+        return 2;
+    case 0x03: /* GRP_V_CH_GRANT_UPDT_EXP */
+        grants[0].service_options = p[0];
+        parse_channel((uint16_t)(((uint16_t)p[2] << 8) | p[3]), &grants[0]);
+        grants[0].group_id = (uint16_t)(((uint16_t)p[6] << 8) | p[7]);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int p25_group_grant_matches_target(const p25_group_grant *grant, uint16_t target_group_id)
+{
+    return (grant->group_id != 0) && (grant->group_id == target_group_id);
+}

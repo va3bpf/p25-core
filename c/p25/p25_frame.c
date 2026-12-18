@@ -205,10 +205,12 @@ static int frame_length(int duid)
         return 864;
     case P25_DUID_TDU:
         return 72;
+    case P25_DUID_TSDU:
+        return 360; /* 3 TSBKs, the most; it ends at the block with LB (tsdu_blocks()) */
     case P25_DUID_TDULC:
         return 216;
     default:
-        return 0; /* TSDU, PDU: variable, not handled */
+        return 0; /* PDU: variable, not handled */
     }
 }
 
@@ -314,6 +316,25 @@ static void parse_tdulc(p25_rx *rx)
     p25_lc_unpack(&f->lc);
 }
 
+/* The TSBKs of a TSDU, each as soon as it is in; returns 1 after its last one: LB set (CRC good), or the third.
+   A TSDU has 1 to 3 blocks: reading 3 always would take in the start of the next data unit, its sync too. */
+static int tsdu_blocks(p25_rx *rx)
+{
+    p25_frame *f = &rx->frame;
+    while ((f->ntsbk < P25_TSDU_TSBK_COUNT) && (rx->nd >= NID_DIBITS + (f->ntsbk + 1) * P25_TSBK_DIBITS)) {
+        p25_tsbk *t = &f->tsbk[f->ntsbk];
+        int metric = p25_tsbk_decode(rx->d + NID_DIBITS + f->ntsbk * P25_TSBK_DIBITS, t);
+        f->ntsbk++;
+        if (metric > 0) {
+            f->fec_errors += metric;
+        }
+        if (t->ok && t->lb) {
+            return 1;
+        }
+    }
+    return f->ntsbk == P25_TSDU_TSBK_COUNT;
+}
+
 static void hunt(p25_rx *rx)
 {
     rx->in_frame = 0;
@@ -378,6 +399,13 @@ int p25_rx_dibit(p25_rx *rx, uint8_t dibit)
             hunt(rx); /* reported, but its payload is not read */
             return f->duid;
         }
+    }
+    if (rx->len && (f->duid == P25_DUID_TSDU)) {
+        if (!tsdu_blocks(rx)) {
+            return -1;
+        }
+        hunt(rx);
+        return f->duid;
     }
     if (rx->len && rx->pos >= rx->len) {
         switch (f->duid) {
