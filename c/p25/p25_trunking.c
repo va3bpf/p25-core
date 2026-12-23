@@ -85,3 +85,40 @@ int p25_group_grant_matches_target(const p25_group_grant *grant, uint16_t target
 {
     return (grant->group_id != 0) && (grant->group_id == target_group_id);
 }
+
+static void parse_site_channel(uint16_t field, p25_site_status_t *out)
+{
+    out->channel_id = (uint8_t)(field >> 12);
+    out->channel_number = field & 0x0FFF;
+}
+
+int p25_site_status(const p25_tsbk *block, p25_site_status_t *out)
+{
+    if (!block->ok || block->p || (block->mfid != 0) || (out == NULL)) {
+        return 0;
+    }
+
+    memset(out, 0, sizeof(*out));
+
+    const uint8_t *p = block->payload;
+    switch (block->opcode) {
+    case 0x3A: /* RFSS_STS_BCAST */
+        out->system_id = (uint16_t)(((p[1] & 0x0F) << 8) | p[2]);
+        out->rfss = p[3];
+        out->site = p[4];
+        parse_site_channel((uint16_t)(((uint16_t)p[6] << 8) | p[7]), out);
+        return 0x3A;
+    case 0x3B: /* NET_STS_BCAST */
+        out->wacn = ((uint32_t)(p[3] & 0x0F) << 16) | ((uint32_t)p[2] << 8) | p[1];
+        out->system_id = (uint16_t)(((p[3] & 0x0F) << 8) | p[4]);
+        parse_site_channel((uint16_t)(((uint16_t)p[6] << 8) | p[7]), out);
+        return 0x3B;
+    case 0x3C: /* ADJ_STS_BCAST */
+        out->rfss = p[3];
+        out->site = p[4];
+        parse_site_channel((uint16_t)(((uint16_t)p[6] << 8) | p[7]), out);
+        return 0x3C;
+    default:
+        return 0;
+    }
+}
