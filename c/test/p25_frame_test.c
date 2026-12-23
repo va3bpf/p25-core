@@ -445,6 +445,74 @@ static int check_hdu_gap(void)
     return bad;
 }
 
+/* p25_site_status(): RFSS_STS_BCAST (0x3A), NET_STS_BCAST (0x3B), ADJ_STS_BCAST (0x3C) on hand-made payload bytes. */
+static int check_site_status(void)
+{
+    p25_tsbk block;
+    p25_site_status_t s;
+    memset(&block, 0, sizeof(block));
+    block.ok = 1;
+    block.mfid = 0;
+    block.p = 0;
+
+    /* ADJ_STS_BCAST (0x3C): neighbour RFSS 0x02, site 0x14, downlink channel id 0x1 / number 0x234 */
+    block.opcode = 0x3C;
+    memcpy(block.payload, (const uint8_t[]){0x00, 0x00, 0x00, 0x02, 0x14, 0x12, 0x34, 0x00}, 8);
+    if (p25_site_status(&block, &s) != 0x3C || s.rfss != 0x02 || s.site != 0x14 ||
+        s.channel_id != 0x1 || s.channel_number != 0x234) {
+        printf("ADJ_STS_BCAST parsing failed: rfss %u site %u ch %u/%u\n", s.rfss, s.site, s.channel_id,
+               s.channel_number);
+        return 1;
+    }
+
+    /* RFSS_STS_BCAST (0x3A): system id 0x1A3, RFSS 0x02, site 0x14, control channel id 0x1 / number 0x234 */
+    block.opcode = 0x3A;
+    memcpy(block.payload, (const uint8_t[]){0x00, 0x01, 0xA3, 0x02, 0x14, 0x12, 0x34, 0x00}, 8);
+    if (p25_site_status(&block, &s) != 0x3A || s.system_id != 0x1A3 || s.rfss != 0x02 || s.site != 0x14 ||
+        s.channel_id != 0x1 || s.channel_number != 0x234) {
+        printf("RFSS_STS_BCAST parsing failed: syid %03X rfss %u site %u\n", s.system_id, s.rfss, s.site);
+        return 1;
+    }
+
+    /* NET_STS_BCAST (0x3B): WACN 0xBEEEF, system id 0x1A3, control channel id 0x1 / number 0x234 */
+    block.opcode = 0x3B;
+    memcpy(block.payload, (const uint8_t[]){0x00, 0xBE, 0xEE, 0xF1, 0xA3, 0x12, 0x34, 0x00}, 8);
+    if (p25_site_status(&block, &s) != 0x3B || s.wacn != 0xBEEEF || s.system_id != 0x1A3 ||
+        s.channel_id != 0x1 || s.channel_number != 0x234) {
+        printf("NET_STS_BCAST parsing failed: wacn %05lX syid %03X\n", (unsigned long)s.wacn, s.system_id);
+        return 1;
+    }
+
+    /* Rejected: bad CRC, protected, vendor MFID, unknown opcode. */
+    block.opcode = 0x3C;
+    block.ok = 0;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: bad CRC accepted\n");
+        return 1;
+    }
+    block.ok = 1;
+    block.p = 1;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: protected block accepted\n");
+        return 1;
+    }
+    block.p = 0;
+    block.mfid = 0x90;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: vendor MFID accepted\n");
+        return 1;
+    }
+    block.mfid = 0;
+    block.opcode = 0x00;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: unknown opcode accepted\n");
+        return 1;
+    }
+
+    printf("site status: RFSS/NET/ADJ decoded and the invalid blocks rejected\n");
+    return 0;
+}
+
 int main(void)
 {
     int n = build();
@@ -452,6 +520,7 @@ int main(void)
     fail |= check_tsdu_one_block();
     fail |= check_ldu_ready();
     fail |= check_hdu_gap();
+    fail |= check_site_status();
     printf("a call of %d dibits: HDU, %d x (LDU1, LDU2), TDULC\n", n, PAIRS);
     const double bers[] = {0, 0.005, 0.01, 0.02, 0.05};
     for (unsigned i = 0; i < sizeof(bers) / sizeof(bers[0]); i++) {

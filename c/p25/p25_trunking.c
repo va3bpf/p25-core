@@ -106,17 +106,17 @@ int p25_site_status(const p25_tsbk *block, p25_site_status_t *out)
         out->system_id = (uint16_t)(((p[1] & 0x0F) << 8) | p[2]);
         out->rfss = p[3];
         out->site = p[4];
-        parse_site_channel((uint16_t)(((uint16_t)p[6] << 8) | p[7]), out);
+        parse_site_channel((uint16_t)(((uint16_t)p[5] << 8) | p[6]), out);
         return 0x3A;
     case 0x3B: /* NET_STS_BCAST */
-        out->wacn = ((uint32_t)(p[3] & 0x0F) << 16) | ((uint32_t)p[2] << 8) | p[1];
+        out->wacn = ((uint32_t)p[1] << 12) | ((uint32_t)p[2] << 4) | (p[3] >> 4);
         out->system_id = (uint16_t)(((p[3] & 0x0F) << 8) | p[4]);
-        parse_site_channel((uint16_t)(((uint16_t)p[6] << 8) | p[7]), out);
+        parse_site_channel((uint16_t)(((uint16_t)p[5] << 8) | p[6]), out);
         return 0x3B;
     case 0x3C: /* ADJ_STS_BCAST */
         out->rfss = p[3];
         out->site = p[4];
-        parse_site_channel((uint16_t)(((uint16_t)p[6] << 8) | p[7]), out);
+        parse_site_channel((uint16_t)(((uint16_t)p[5] << 8) | p[6]), out);
         return 0x3C;
     default:
         return 0;
