@@ -314,6 +314,21 @@ static void tsbk_last_block(const uint8_t in[P25_TSBK_BYTES], uint8_t out[P25_TS
     out[11] = (uint8_t)crc;
 }
 
+/* The CRC (CRC-CCITT over the 10 bytes, inverted) put into bytes[10..11], leaving byte 0 (LB) as is. */
+static void tsbk_crc(uint8_t bytes[P25_TSBK_BYTES])
+{
+    uint16_t crc = 0;
+    for (int i = 0; i < 10; i++) {
+        crc ^= (uint16_t)bytes[i] << 8;
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        }
+    }
+    crc ^= 0xFFFF;
+    bytes[10] = (uint8_t)(crc >> 8);
+    bytes[11] = (uint8_t)crc;
+}
+
 /* A TSDU of one TSBK (LB set) and right after it a TDU: both received, the TDU's sync not taken in by the TSDU */
 static int check_tsdu_one_block(void)
 {
@@ -513,6 +528,64 @@ static int check_site_status(void)
     return 0;
 }
 
+/* Trunking signalling (e.g. ADJ_STS_BCAST) is sent on the control channel as PDU data blocks, not TSDU.
+   A PDU is a header block (LB clear) followed by data blocks (the last has LB set); each block is a TSBK
+   after trellis coding. The receiver reads them into f->tsbk[] and the caller picks the opcode. */
+static int check_pdu(void)
+{
+    uint8_t header[P25_TSBK_BYTES];
+    uint8_t block[P25_TSBK_BYTES];
+    uint8_t plain[32 + 2 * P25_TSBK_DIBITS];
+    uint8_t air[400];
+    int n = 0;
+
+    /* A header block: Format 0 (unconfirmed), SAP 0, LB clear (a data block follows). */
+    memset(header, 0, sizeof(header));
+    tsbk_crc(header); /* LB stays clear (byte 0 is 0) */
+
+    /* The data block is ADJ_STS_BCAST (0x3C), the last block (LB set). */
+    memcpy(block, tsbk_vectors[2], sizeof(block));
+    block[0] |= 0x80;
+    tsbk_crc(block);
+
+    encode_tsbk_test_vector(header, plain + 32);
+    encode_tsbk_test_vector(block, plain + 32 + P25_TSBK_DIBITS);
+    put_dibit_bits(plain, 0, 32, p25_bch63_encode((uint16_t)((NAC << 4) | P25_DUID_PDU)) << 1);
+
+    put_dibit_bits(air, 0, 24, P25_SYNC);
+    n = 24;
+    int next = 0, len = (int)sizeof(plain);
+    while (next < len) {
+        air[n] = (n % 36 == 35) ? 2 : plain[next++];
+        n++;
+    }
+    if (n % 36 == 35) {
+        air[n++] = 2;
+    }
+    n += p25_tx_tdu(air + n, NAC, 2);
+
+    p25_rx rx;
+    p25_rx_init(&rx, P25_NAC_ANY);
+    int got_pdu = 0, ntsbk = -1, ok = 0;
+    for (int i = 0; i < n; i++) {
+        int duid = p25_rx_dibit(&rx, air[i]);
+        if (duid == P25_DUID_PDU && !got_pdu) {
+            got_pdu = 1;
+            ntsbk = rx.frame.ntsbk;
+            /* the data block (index 1) is the ADJ_STS_BCAST; block 0 is the header */
+            ok = (ntsbk == 2) && rx.frame.tsbk[1].ok && rx.frame.tsbk[1].lb &&
+                 !memcmp(rx.frame.tsbk[1].bytes, block, sizeof(block));
+        }
+    }
+    if (!got_pdu || ntsbk != 2 || !ok) {
+        printf("PDU with a header + ADJ_STS_BCAST: got %d, %d blocks, data block %s\n", got_pdu, ntsbk,
+               ok ? "ok" : "BAD");
+        return 1;
+    }
+    printf("PDU (header + ADJ_STS_BCAST): both blocks read, the neighbour site decoded\n");
+    return 0;
+}
+
 int main(void)
 {
     int n = build();
@@ -521,6 +594,7 @@ int main(void)
     fail |= check_ldu_ready();
     fail |= check_hdu_gap();
     fail |= check_site_status();
+    fail |= check_pdu();
     printf("a call of %d dibits: HDU, %d x (LDU1, LDU2), TDULC\n", n, PAIRS);
     const double bers[] = {0, 0.005, 0.01, 0.02, 0.05};
     for (unsigned i = 0; i < sizeof(bers) / sizeof(bers[0]); i++) {
