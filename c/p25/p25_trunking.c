@@ -122,3 +122,42 @@ int p25_site_status(const p25_tsbk *block, p25_site_status_t *out)
         return 0;
     }
 }
+
+/* AMBTC (Alternate Multi-Block Trunking Control): the same RFSS / NET / ADJ status broadcasts, but on a PDU. The
+   opcode is the header's last six bits (byte 7); the site fields are spread between the header and data block 0.
+   Field positions taken from sdrtrunk's pdu/ambtc/osp parsers (TIA-102.BAAA-A). */
+int p25_ambtc_site(const uint8_t header[12], const uint8_t data[12], p25_site_status_t *out)
+{
+    if ((header == NULL) || (data == NULL) || (out == NULL)) {
+        return 0;
+    }
+
+    memset(out, 0, sizeof(*out));
+
+    const uint8_t opcode = header[7] & 0x3F;
+    /* The system id is in the header (bits 36..47): byte 4 low nibble + byte 5. */
+    switch (opcode) {
+    case 0x3A: /* RFSS_STS_BCAST: RFSS / Site / channel are in data block 0 */
+        out->system_id = (uint16_t)(((uint16_t)(header[4] & 0x0F) << 8) | header[5]);
+        out->rfss = data[0];
+        out->site = data[1];
+        out->channel_id = data[2] >> 4;
+        out->channel_number = (uint16_t)(((uint16_t)(data[2] & 0x0F) << 8) | data[3]);
+        return 0x3A;
+    case 0x3B: /* NET_STS_BCAST: WACN / channel in data block 0, system id in the header */
+        out->wacn = ((uint32_t)data[0] << 12) | ((uint32_t)data[1] << 4) | (data[2] >> 4);
+        out->system_id = (uint16_t)(((uint16_t)(header[4] & 0x0F) << 8) | header[5]);
+        out->channel_id = data[3] >> 4;
+        out->channel_number = (uint16_t)(((uint16_t)(data[3] & 0x0F) << 8) | data[4]);
+        return 0x3B;
+    case 0x3C: /* ADJ_STS_BCAST: RFSS / Site in the header (bytes 8, 9), channel in data block 0 */
+        out->system_id = (uint16_t)(((uint16_t)(header[4] & 0x0F) << 8) | header[5]);
+        out->rfss = header[8];
+        out->site = header[9];
+        out->channel_id = data[0] >> 4;
+        out->channel_number = (uint16_t)(((uint16_t)(data[0] & 0x0F) << 8) | data[1]);
+        return 0x3C;
+    default:
+        return 0;
+    }
+}

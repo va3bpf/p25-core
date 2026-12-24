@@ -528,6 +528,43 @@ static int check_site_status(void)
     return 0;
 }
 
+/* AMBTC (Alternate Multi-Block Trunking Control): the status broadcasts arrive on a PDU, the opcode in the header's
+   byte 7. A real ADJ_STS_BCAST from the control channel (the header bytes as the radio decoded them). */
+static int check_ambtc(void)
+{
+    p25_site_status_t s;
+    const uint8_t header[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3C, 0x02, 0x14, 0xF8, 0xAC};
+    const uint8_t data[12] = {0x21, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+    /* ADJ_STS_BCAST (opcode 0x3C): RFSS 2, Site 0x14 (20), system 0x202, downlink channel id 2 / number 0x162 */
+    if (p25_ambtc_site(header, data, &s) != 0x3C || s.rfss != 0x02 || s.site != 0x14 ||
+        s.system_id != 0x202 || s.channel_id != 0x2 || s.channel_number != 0x162) {
+        printf("AMBTC ADJ_STS_BCAST: rfss %u site %u sys %03X ch %u/%u\n", s.rfss, s.site, s.system_id,
+               s.channel_id, s.channel_number);
+        return 1;
+    }
+
+    /* RFSS_STS_BCAST (opcode 0x3A): RFSS / Site / channel in data block 0 */
+    const uint8_t rhdr[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3A, 0x00, 0x00, 0x00, 0x00};
+    const uint8_t rdata[12] = {0x02, 0x16, 0x21, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    if (p25_ambtc_site(rhdr, rdata, &s) != 0x3A || s.rfss != 0x02 || s.site != 0x16 ||
+        s.channel_id != 0x2 || s.channel_number != 0x162) {
+        printf("AMBTC RFSS_STS_BCAST: rfss %u site %u ch %u/%u\n", s.rfss, s.site, s.channel_id,
+               s.channel_number);
+        return 1;
+    }
+
+    /* An unknown opcode in the header's byte 7 is rejected. */
+    const uint8_t uhdr[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x00, 0x00, 0x00, 0x00, 0x00};
+    if (p25_ambtc_site(uhdr, data, &s) != 0) {
+        printf("AMBTC: unknown opcode accepted\n");
+        return 1;
+    }
+
+    printf("AMBTC: RFSS/NET/ADJ decoded from the PDU header + data block\n");
+    return 0;
+}
+
 /* Trunking signalling (e.g. ADJ_STS_BCAST) is sent on the control channel as PDU data blocks, not TSDU.
    A PDU is a header block (LB clear) followed by data blocks (the last has LB set); each block is a TSBK
    after trellis coding. The receiver reads them into f->tsbk[] and the caller picks the opcode. */
@@ -594,6 +631,7 @@ int main(void)
     fail |= check_ldu_ready();
     fail |= check_hdu_gap();
     fail |= check_site_status();
+    fail |= check_ambtc();
     fail |= check_pdu();
     printf("a call of %d dibits: HDU, %d x (LDU1, LDU2), TDULC\n", n, PAIRS);
     const double bers[] = {0, 0.005, 0.01, 0.02, 0.05};
