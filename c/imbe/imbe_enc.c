@@ -129,7 +129,7 @@ void imbe_quantize(imbe_quantizer *q, int b0, const uint8_t *Vl, const int32_t *
     /* G2..G6: uniform, Gm = (b - 2^(B-1) + 1/2) step, step = StepQ24 / 2^12 in Q12 */
     for (int i = 2; i <= 6; i++) {
         int bits = ImbeBaBits[L9][i - 2];
-        b[i + 1] = (uint32_t)uniform((int64_t)Gm[i] << 12, ImbeBaStepQ24[L9][i - 2], bits);
+        b[i + 1] = (uint32_t)uniform((int64_t)((uint64_t)Gm[i] << 12), ImbeBaStepQ24[L9][i - 2], bits);
     }
     /* the higher order coefficients: C = (b - 2^(B-1) + 1/2) QsSd, QsSd = QsSdQ16 / 16 in Q12 */
     int m = 8;
@@ -137,7 +137,7 @@ void imbe_quantize(imbe_quantizer *q, int b0, const uint8_t *Vl, const int32_t *
         for (int k = 2; k <= ImbeBlockLen[L9][i - 1]; k++, m++) {
             int bits = ImbeHoba[L9][m - 8];
             if (bits) {
-                b[m] = (uint32_t)uniform((int64_t)Cik[i][k] << 4, ImbeQsSdQ16[bits - 1][k - 2], bits);
+                b[m] = (uint32_t)uniform((int64_t)((uint64_t)Cik[i][k] << 4), ImbeQsSdQ16[bits - 1][k - 2], bits);
             }
         }
     }
