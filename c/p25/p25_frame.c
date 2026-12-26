@@ -221,8 +221,12 @@ static int rs_decode(uint8_t *sym, int n, int k, const uint8_t *era, int ne)
     if (ne == 0) {
         return p25_rs_decode(sym, n, k);
     }
+    if (ne > n - k - 2) {
+        return -1;
+    }
+    /* r counts the erasures too, except on a zero syndrome (r = 0): the erased words then held a codeword already */
     int r = p25_rs_decode_erasures(sym, n, k, era, ne);
-    if (r < 0 || 2 * (r - ne) + ne > n - k - 2) {
+    if (r < 0 || (r > ne && 2 * (r - ne) + ne > n - k - 2)) {
         return -1;
     }
     return r;
