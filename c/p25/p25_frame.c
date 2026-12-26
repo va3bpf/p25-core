@@ -455,6 +455,16 @@ static int with_status(uint8_t *out, const uint8_t *u, int nu, int len, uint8_t 
     return len;
 }
 
+/* a low speed data octet and its 8 parity bits: the (16,8,5) cyclic code of g(x) = x^8 + x^5 + x^4 + x^3 + 1 (0x139) */
+static uint32_t lsd_encode(uint8_t data)
+{
+    uint32_t r = data;
+    for (int i = 0; i < 8; i++) {
+        r = (r << 1) ^ ((r & 0x80) ? 0x139 : 0);
+    }
+    return ((uint32_t)data << 8) | r;
+}
+
 int p25_tx_ldu(uint8_t *out, uint16_t nac, int duid, const uint8_t imbe[9][18], const p25_lc *lc, const p25_es *es,
                const uint8_t lsd[2], uint8_t status)
 {
@@ -476,9 +486,10 @@ int p25_tx_ldu(uint8_t *out, uint16_t nac, int duid, const uint8_t imbe[9][18], 
     for (int t = 0; t < 24; t++) {
         put_dbits(p, LDU_WORDS[t / 4] + (t % 4) * 5, 5, p25_hamming10_encode(sym[t]));
     }
-    /* low speed data; its cyclic (16,8) parity not done yet (zero) */
-    put_dbits(p, LDU_LSD, 4, lsd ? lsd[0] : 0);
-    put_dbits(p, LDU_LSD + 8, 4, lsd ? lsd[1] : 0);
+    if (lsd) {
+        put_dbits(p, LDU_LSD, 8, lsd_encode(lsd[0]));
+        put_dbits(p, LDU_LSD + 8, 8, lsd_encode(lsd[1]));
+    }
     return with_status(out, u, n + LDU_PAYLOAD, 864, status);
 }
 
