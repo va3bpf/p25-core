@@ -58,6 +58,25 @@ static void wav_header(FILE *f, uint32_t samples)
     put_le(f, samples * 2, 4);
 }
 
+/* Only group voice and unit to unit (explicit format, the standard MFID) have the talkgroup / unit and source of
+   p25_lc_unpack(), and not when encrypted: any other message, or one not decoded, as its 9 octets */
+static void print_lc(const p25_lc *lc)
+{
+    int call = lc->ok && !lc->protect && !(lc->bytes[0] & 0x40) && (lc->lco == 0x00 || lc->lco == 0x03) &&
+               lc->mfid <= 1;
+    printf("  LC %s lco %02X", lc->ok ? "ok " : "BAD", lc->lco);
+    if (call) {
+        printf(" mfid %02X svc %02X tg %u src %u dst %u", lc->mfid, lc->svc, lc->tgid, (unsigned)lc->src,
+               (unsigned)lc->dst);
+    } else {
+        printf(" octets");
+        for (int i = 0; i < 9; i++) {
+            printf(" %02X", lc->bytes[i]);
+        }
+    }
+    printf("%s", lc->protect ? " protected" : "");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -94,9 +113,7 @@ int main(int argc, char **argv)
         nid_err_total += f->nid_errors;
         printf("%7.3f s  %s NAC %03X  NID errors %2d", pos / 4800.0, duid_name(duid), f->nac, f->nid_errors);
         if (duid == P25_DUID_LDU1 || duid == P25_DUID_TDULC) {
-            printf("  LC %s lco %02X mfid %02X svc %02X tg %u src %u dst %u%s", f->lc.ok ? "ok " : "BAD", f->lc.lco,
-                   f->lc.mfid, f->lc.svc, f->lc.tgid, (unsigned)f->lc.src, (unsigned)f->lc.dst,
-                   f->lc.protect ? " protected" : "");
+            print_lc(&f->lc);
         }
         if (duid == P25_DUID_LDU2 || duid == P25_DUID_HDU) {
             printf("  ES %s algid %02X kid %04X", f->es.ok ? "ok " : "BAD", f->es.algid, f->es.kid);
