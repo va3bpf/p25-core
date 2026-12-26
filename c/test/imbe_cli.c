@@ -46,7 +46,7 @@ int main(int argc, char **argv)
     uint8_t packed[11], u[88];
     int16_t pcm[IMBE_N];
     uint32_t samples = 0;
-    imbe_errors none = {0, 0, 0};
+    imbe_errors none = {0, 0, 0, 0};
     wav_header(out, 0);
     while (fread(packed, 1, sizeof(packed), in) == sizeof(packed)) {
         for (int i = 0; i < 88; i++) {

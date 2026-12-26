@@ -48,12 +48,12 @@ int imbe_decode_parms(const uint8_t u[88], imbe_parms *cur, imbe_parms *prev)
     }
 
     /* voicing: one bit a band of 3 harmonics, b1 MSB first, the last band takes the rest */
+    uint32_t vb = b[1] << (32 - K); /* the bit of l's band on top */
     for (int l = 1; l <= L; l++) {
-        int band = (l - 1) / 3;
-        if (band > K - 1) {
-            band = K - 1;
+        cur->Vl[l] = (uint8_t)(vb >> 31);
+        if (l % 3 == 0 && l <= 3 * (K - 1)) {
+            vb <<= 1;
         }
-        cur->Vl[l] = (int)((b[1] >> (K - 1 - band)) & 1);
     }
 
     /* the gain vector: G1 from b2, G2..G6 from b3..b7 (eq. 68) */
