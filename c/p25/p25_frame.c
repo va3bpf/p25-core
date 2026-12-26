@@ -209,8 +209,10 @@ static int frame_length(int duid)
         return 360; /* 3 TSBKs, the most; it ends at the block with LB (tsdu_blocks()) */
     case P25_DUID_TDULC:
         return 216;
+    case P25_DUID_PDU:
+        return 360; /* 3 blocks, the most; it ends at the block with LB set (pdu_blocks()) */
     default:
-        return 0; /* PDU: variable, not handled */
+        return 0;
     }
 }
 
@@ -339,6 +341,27 @@ static int tsdu_blocks(p25_rx *rx)
     return f->ntsbk == P25_TSDU_TSBK_COUNT;
 }
 
+/* Packet Data Unit: a header block followed by data blocks. Trunking signalling (e.g. RFSS/NET/ADJ_STS_BCAST)
+   is often sent on the control channel as PDU data blocks, not as a TSDU. Each block is 96 bits after trellis
+   coding, the same as a TSBK, so they are decoded with p25_tsbk_decode() and stored into f->tsbk[]; the caller
+   picks the opcode it knows. The header block is decoded too: its opcode (Format + SAP) is not one of these. */
+static int pdu_blocks(p25_rx *rx)
+{
+    p25_frame *f = &rx->frame;
+    while ((f->ntsbk < P25_TSDU_TSBK_COUNT) && (rx->nd >= NID_DIBITS + (f->ntsbk + 1) * P25_TSBK_DIBITS)) {
+        p25_tsbk *t = &f->tsbk[f->ntsbk];
+        int metric = p25_tsbk_decode(rx->d + NID_DIBITS + f->ntsbk * P25_TSBK_DIBITS, t);
+        f->ntsbk++;
+        if (metric > 0) {
+            f->fec_errors += metric;
+        }
+        if (t->ok && t->lb) {
+            return 1;
+        }
+    }
+    return f->ntsbk == P25_TSDU_TSBK_COUNT;
+}
+
 static void hunt(p25_rx *rx)
 {
     rx->in_frame = 0;
@@ -406,6 +429,13 @@ int p25_rx_dibit(p25_rx *rx, uint8_t dibit)
     }
     if (rx->len && (f->duid == P25_DUID_TSDU)) {
         if (!tsdu_blocks(rx)) {
+            return -1;
+        }
+        hunt(rx);
+        return f->duid;
+    }
+    if (rx->len && (f->duid == P25_DUID_PDU)) {
+        if (!pdu_blocks(rx)) {
             return -1;
         }
         hunt(rx);

@@ -314,6 +314,21 @@ static void tsbk_last_block(const uint8_t in[P25_TSBK_BYTES], uint8_t out[P25_TS
     out[11] = (uint8_t)crc;
 }
 
+/* The CRC (CRC-CCITT over the 10 bytes, inverted) put into bytes[10..11], leaving byte 0 (LB) as is. */
+static void tsbk_crc(uint8_t bytes[P25_TSBK_BYTES])
+{
+    uint16_t crc = 0;
+    for (int i = 0; i < 10; i++) {
+        crc ^= (uint16_t)bytes[i] << 8;
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        }
+    }
+    crc ^= 0xFFFF;
+    bytes[10] = (uint8_t)(crc >> 8);
+    bytes[11] = (uint8_t)crc;
+}
+
 /* A TSDU of one TSBK (LB set) and right after it a TDU: both received, the TDU's sync not taken in by the TSDU */
 static int check_tsdu_one_block(void)
 {
@@ -445,6 +460,169 @@ static int check_hdu_gap(void)
     return bad;
 }
 
+/* p25_site_status(): RFSS_STS_BCAST (0x3A), NET_STS_BCAST (0x3B), ADJ_STS_BCAST (0x3C) on hand-made payload bytes. */
+static int check_site_status(void)
+{
+    p25_tsbk block;
+    p25_site_status_t s;
+    memset(&block, 0, sizeof(block));
+    block.ok = 1;
+    block.mfid = 0;
+    block.p = 0;
+
+    /* ADJ_STS_BCAST (0x3C): neighbour RFSS 0x02, site 0x14, downlink channel id 0x1 / number 0x234 */
+    block.opcode = 0x3C;
+    memcpy(block.payload, (const uint8_t[]){0x00, 0x00, 0x00, 0x02, 0x14, 0x12, 0x34, 0x00}, 8);
+    if (p25_site_status(&block, &s) != 0x3C || s.rfss != 0x02 || s.site != 0x14 ||
+        s.channel_id != 0x1 || s.channel_number != 0x234) {
+        printf("ADJ_STS_BCAST parsing failed: rfss %u site %u ch %u/%u\n", s.rfss, s.site, s.channel_id,
+               s.channel_number);
+        return 1;
+    }
+
+    /* RFSS_STS_BCAST (0x3A): system id 0x1A3, RFSS 0x02, site 0x14, control channel id 0x1 / number 0x234 */
+    block.opcode = 0x3A;
+    memcpy(block.payload, (const uint8_t[]){0x00, 0x01, 0xA3, 0x02, 0x14, 0x12, 0x34, 0x00}, 8);
+    if (p25_site_status(&block, &s) != 0x3A || s.system_id != 0x1A3 || s.rfss != 0x02 || s.site != 0x14 ||
+        s.channel_id != 0x1 || s.channel_number != 0x234) {
+        printf("RFSS_STS_BCAST parsing failed: syid %03X rfss %u site %u\n", s.system_id, s.rfss, s.site);
+        return 1;
+    }
+
+    /* NET_STS_BCAST (0x3B): WACN 0xBEEEF, system id 0x1A3, control channel id 0x1 / number 0x234 */
+    block.opcode = 0x3B;
+    memcpy(block.payload, (const uint8_t[]){0x00, 0xBE, 0xEE, 0xF1, 0xA3, 0x12, 0x34, 0x00}, 8);
+    if (p25_site_status(&block, &s) != 0x3B || s.wacn != 0xBEEEF || s.system_id != 0x1A3 ||
+        s.channel_id != 0x1 || s.channel_number != 0x234) {
+        printf("NET_STS_BCAST parsing failed: wacn %05lX syid %03X\n", (unsigned long)s.wacn, s.system_id);
+        return 1;
+    }
+
+    /* Rejected: bad CRC, protected, vendor MFID, unknown opcode. */
+    block.opcode = 0x3C;
+    block.ok = 0;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: bad CRC accepted\n");
+        return 1;
+    }
+    block.ok = 1;
+    block.p = 1;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: protected block accepted\n");
+        return 1;
+    }
+    block.p = 0;
+    block.mfid = 0x90;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: vendor MFID accepted\n");
+        return 1;
+    }
+    block.mfid = 0;
+    block.opcode = 0x00;
+    if (p25_site_status(&block, &s) != 0) {
+        printf("site status: unknown opcode accepted\n");
+        return 1;
+    }
+
+    printf("site status: RFSS/NET/ADJ decoded and the invalid blocks rejected\n");
+    return 0;
+}
+
+/* AMBTC (Alternate Multi-Block Trunking Control): the status broadcasts arrive on a PDU, the opcode in the header's
+   byte 7. A real ADJ_STS_BCAST from the control channel (the header bytes as the radio decoded them). */
+static int check_ambtc(void)
+{
+    p25_site_status_t s;
+    const uint8_t header[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3C, 0x02, 0x14, 0xF8, 0xAC};
+    const uint8_t data[12] = {0x21, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+    /* ADJ_STS_BCAST (opcode 0x3C): RFSS 2, Site 0x14 (20), system 0x202, downlink channel id 2 / number 0x162 */
+    if (p25_ambtc_site(header, data, &s) != 0x3C || s.rfss != 0x02 || s.site != 0x14 ||
+        s.system_id != 0x202 || s.channel_id != 0x2 || s.channel_number != 0x162) {
+        printf("AMBTC ADJ_STS_BCAST: rfss %u site %u sys %03X ch %u/%u\n", s.rfss, s.site, s.system_id,
+               s.channel_id, s.channel_number);
+        return 1;
+    }
+
+    /* RFSS_STS_BCAST (opcode 0x3A): RFSS / Site / channel in data block 0 */
+    const uint8_t rhdr[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3A, 0x00, 0x00, 0x00, 0x00};
+    const uint8_t rdata[12] = {0x02, 0x16, 0x21, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    if (p25_ambtc_site(rhdr, rdata, &s) != 0x3A || s.rfss != 0x02 || s.site != 0x16 ||
+        s.channel_id != 0x2 || s.channel_number != 0x162) {
+        printf("AMBTC RFSS_STS_BCAST: rfss %u site %u ch %u/%u\n", s.rfss, s.site, s.channel_id,
+               s.channel_number);
+        return 1;
+    }
+
+    /* An unknown opcode in the header's byte 7 is rejected. */
+    const uint8_t uhdr[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x00, 0x00, 0x00, 0x00, 0x00};
+    if (p25_ambtc_site(uhdr, data, &s) != 0) {
+        printf("AMBTC: unknown opcode accepted\n");
+        return 1;
+    }
+
+    printf("AMBTC: RFSS/NET/ADJ decoded from the PDU header + data block\n");
+    return 0;
+}
+
+/* Trunking signalling (e.g. ADJ_STS_BCAST) is sent on the control channel as PDU data blocks, not TSDU.
+   A PDU is a header block (LB clear) followed by data blocks (the last has LB set); each block is a TSBK
+   after trellis coding. The receiver reads them into f->tsbk[] and the caller picks the opcode. */
+static int check_pdu(void)
+{
+    uint8_t header[P25_TSBK_BYTES];
+    uint8_t block[P25_TSBK_BYTES];
+    uint8_t plain[32 + 2 * P25_TSBK_DIBITS];
+    uint8_t air[400];
+    int n = 0;
+
+    /* A header block: Format 0 (unconfirmed), SAP 0, LB clear (a data block follows). */
+    memset(header, 0, sizeof(header));
+    tsbk_crc(header); /* LB stays clear (byte 0 is 0) */
+
+    /* The data block is ADJ_STS_BCAST (0x3C), the last block (LB set). */
+    memcpy(block, tsbk_vectors[2], sizeof(block));
+    block[0] |= 0x80;
+    tsbk_crc(block);
+
+    encode_tsbk_test_vector(header, plain + 32);
+    encode_tsbk_test_vector(block, plain + 32 + P25_TSBK_DIBITS);
+    put_dibit_bits(plain, 0, 32, p25_bch63_encode((uint16_t)((NAC << 4) | P25_DUID_PDU)) << 1);
+
+    put_dibit_bits(air, 0, 24, P25_SYNC);
+    n = 24;
+    int next = 0, len = (int)sizeof(plain);
+    while (next < len) {
+        air[n] = (n % 36 == 35) ? 2 : plain[next++];
+        n++;
+    }
+    if (n % 36 == 35) {
+        air[n++] = 2;
+    }
+    n += p25_tx_tdu(air + n, NAC, 2);
+
+    p25_rx rx;
+    p25_rx_init(&rx, P25_NAC_ANY);
+    int got_pdu = 0, ntsbk = -1, ok = 0;
+    for (int i = 0; i < n; i++) {
+        int duid = p25_rx_dibit(&rx, air[i]);
+        if (duid == P25_DUID_PDU && !got_pdu) {
+            got_pdu = 1;
+            ntsbk = rx.frame.ntsbk;
+            /* the data block (index 1) is the ADJ_STS_BCAST; block 0 is the header */
+            ok = (ntsbk == 2) && rx.frame.tsbk[1].ok && rx.frame.tsbk[1].lb &&
+                 !memcmp(rx.frame.tsbk[1].bytes, block, sizeof(block));
+        }
+    }
+    if (!got_pdu || ntsbk != 2 || !ok) {
+        printf("PDU with a header + ADJ_STS_BCAST: got %d, %d blocks, data block %s\n", got_pdu, ntsbk,
+               ok ? "ok" : "BAD");
+        return 1;
+    }
+    printf("PDU (header + ADJ_STS_BCAST): both blocks read, the neighbour site decoded\n");
+    return 0;
+}
+
 int main(void)
 {
     int n = build();
@@ -452,6 +630,9 @@ int main(void)
     fail |= check_tsdu_one_block();
     fail |= check_ldu_ready();
     fail |= check_hdu_gap();
+    fail |= check_site_status();
+    fail |= check_ambtc();
+    fail |= check_pdu();
     printf("a call of %d dibits: HDU, %d x (LDU1, LDU2), TDULC\n", n, PAIRS);
     const double bers[] = {0, 0.005, 0.01, 0.02, 0.05};
     for (unsigned i = 0; i < sizeof(bers) / sizeof(bers[0]); i++) {
